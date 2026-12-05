@@ -139,6 +139,18 @@
     font-size:10px;
 }
 
+.threshold-row{
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:6px;
+    color:#ffffff;
+    font-size:11px;
+}
+.threshold-row input[type=number]{
+    width:60px;
+}
+
 h1{
     font-family:'VCR OSD Mono', monospace;
     font-size:20px;
@@ -847,7 +859,14 @@ select:focus{
       <p class="eyebrow">Coalition Workbench</p>
       <h1>EP Group Builder</h1>
       <p class="subtitle">Assemble a European Parliament political group from national parties. Per the rules, a group needs at least 23 MEPs from at least a quarter of member states (7 currently).</p>
-      <p class="session-note">You can find your saved groups at the very bottom of the page. But note: your "saved groups" will disappear when refreshing or changing the page. Export a group before you navigate away to retain an image of it.</p>
+      <p class="session-note">You can find your saved groups at the very bottom of the page.</p>
+      <div class="threshold-row">
+        <span>Group threshold:</span>
+        <input type="number" id="thresholdSeatsInput" min="1" max="9999" step="1" value="23" autocomplete="off" aria-label="Minimum number of MEPs" />
+        <span>MEPs from</span>
+        <input type="number" id="thresholdCountriesInput" min="1" max="27" step="1" value="7" autocomplete="off" aria-label="Minimum number of member states" />
+        <span>member states</span>
+      </div>
     </div>
     <div class="masthead-right">
       <button type="button" id="themeToggleBtn" class="theme-toggle-btn" aria-label="Toggle theme">
@@ -904,7 +923,8 @@ select:focus{
           <button id="importBtn" class="btn btn-ghost btn-small" type="button">Import spreadsheet</button>
           <input type="file" id="importInput" accept=".xlsx,.xls,.csv,.ods" hidden />
           <button id="toggleAddForm" class="btn btn-ghost btn-small" type="button">+ Add manually</button>
-          <button id="clearRosterBtn" class="btn btn-ghost btn-small" type="button" style="color:var(--rust); font-weight:bold;">Clear All</button>
+          <button id="clearRosterBtn" class="btn btn-ghost btn-small" type="button" style="color:var(--rust); font-weight:bold;" title="Remove all parties from the roster; saved groups are kept">Clear All</button>
+          <button id="resetAllBtn" class="btn btn-ghost btn-small" type="button" style="color:var(--rust); font-weight:bold;" title="Delete everything, including saved groups, and reload the page">Reset everything</button>
         </div>
       </div>
       <p class="import-help">Spreadsheet columns: <code>NAME</code>, <code>EPSEAT</code>, <code>COUNTRY</code> + optional <code>ACRONYM</code>, <code>LOGO</code> (image URL) and <code>COLOUR</code> (hex code). Any header order works.</p>
@@ -1013,11 +1033,11 @@ select:focus{
       <div class="stat-row">
         <div class="stat-badge" id="seatStat">
           <span class="stat-value" id="seatValue">0</span>
-          <span class="stat-target">of 23 MEPs</span>
+          <span class="stat-target" id="seatTarget">of 23 MEPs</span>
         </div>
         <div class="stat-badge" id="countryStat">
           <span class="stat-value" id="countryValue">0</span>
-          <span class="stat-target">of 7 countries</span>
+          <span class="stat-target" id="countryTarget">of 7 countries</span>
         </div>
       </div>
 
@@ -1162,6 +1182,7 @@ select:focus{
   themeToggleBtn.addEventListener("click", function() {
     var isDark = document.documentElement.getAttribute("data-theme") === "dark";
     setTheme(isDark ? "light" : "dark");
+    scheduleSave();
   });
 
   /* ---------------- state ---------------- */
@@ -1176,8 +1197,11 @@ select:focus{
   var PALETTE = ["#3A6B62","#A6432B","#B8912F","#5C6B8A","#7A4B6B","#4B7A3D",
     "#8A5A2B","#3D5C7A","#6B3D5C","#2F7A4D","#7A2F3D","#5A6B2F"];
 
-  var THRESHOLD_SEATS = 23;
-  var THRESHOLD_COUNTRIES = 7;
+  // the real EP rule is the default; both can be changed in the boxes at the top
+  var DEFAULT_THRESHOLD_SEATS = 23;
+  var DEFAULT_THRESHOLD_COUNTRIES = 7;
+  var thresholdSeats = DEFAULT_THRESHOLD_SEATS;
+  var thresholdCountries = DEFAULT_THRESHOLD_COUNTRIES;
 
   // group colour applied when a preset is loaded (keys match the preset <option> values)
   var PRESET_COLOURS = {
@@ -1256,6 +1280,9 @@ select:focus{
   var memberSearchInput = $("memberSearchInput"), memberSearchClear = $("memberSearchClear");
   var memberSortSelect = $("memberSortSelect"), memberFilterSelect = $("memberFilterSelect");
   var parliamentDotsBtn = $("parliamentDotsBtn"), parliamentArcBtn = $("parliamentArcBtn");
+  var thresholdSeatsInput = $("thresholdSeatsInput"), thresholdCountriesInput = $("thresholdCountriesInput");
+  var seatTarget = $("seatTarget"), countryTarget = $("countryTarget");
+  var resetAllBtn = $("resetAllBtn");
 
   /* populate country select */
   COUNTRIES.slice().sort().forEach(function(c){
@@ -1493,7 +1520,9 @@ select:focus{
   groupColourInput.addEventListener("input", function(){
     var hex = parseHexColor(groupColourInput.value);
     groupColourDot.style.background = hex || "var(--panel-alt)";
+    scheduleSave();
   });
+  groupNameInput.addEventListener("input", scheduleSave);
 
   function resetAddForm(){
     nameInput.value = ""; if(acronymInput) acronymInput.value = ""; countryInput.selectedIndex = 0; seatsInput.value = ""; colourInput.value = "";
@@ -1623,12 +1652,13 @@ select:focus{
 
       jobs.push(
         resolveLogoFromValue(logoRaw, color, name, acronym).then(function(logo){
-          return { id: genId(), name: name, acronym: acronym, country: finalCountry, seats: seats, logo: logo, color: color, epGroup: epGroup };
+          return { id: null, name: name, acronym: acronym, country: finalCountry, seats: seats, logo: logo, color: color, epGroup: epGroup };
         })
       );
     });
 
     return Promise.all(jobs).then(function(newParties){
+      assignIds(newParties);
       parties = parties.concat(newParties);
       renderRoster();
       renderAssembly();
@@ -1642,6 +1672,22 @@ select:focus{
     }).catch(function(err){
       importSummary.textContent = "Error processing rows during import.";
       importSummary.className = "import-summary warn";
+    });
+  }
+
+  // A re-imported party gets back the id it had when a group was saved (matched on
+  // country + name), so saved groups stay linked after the roster is reloaded.
+  function assignIds(newParties){
+    var taken = {}, known = {};
+    parties.forEach(function(p){ taken[p.id] = true; });
+    savedGroups.forEach(function(g){
+      g.members.forEach(function(m){ known[m.country + "|" + m.name] = m.sourceId; });
+    });
+    newParties.forEach(function(p){
+      var id = known[p.country + "|" + p.name];
+      if(!id || taken[id]) id = genId();
+      p.id = id;
+      taken[id] = true;
     });
   }
 
@@ -1866,6 +1912,7 @@ select:focus{
   });
 
   function renderRoster(){
+    scheduleSave();
     rosterGrid.innerHTML = "";
     if (rosterView === "condensed") {
       rosterGrid.classList.add("condensed-view");
@@ -1969,6 +2016,10 @@ select:focus{
       .filter(Boolean);
   }
 
+  function isCustomThreshold(){
+    return thresholdSeats !== DEFAULT_THRESHOLD_SEATS || thresholdCountries !== DEFAULT_THRESHOLD_COUNTRIES;
+  }
+
   function computeStats(members){
     var totalSeats = members.reduce(function(s, m){ return s + m.seats; }, 0);
     var countries = {};
@@ -1977,12 +2028,12 @@ select:focus{
     return {
       totalSeats: totalSeats,
       countryCount: countryCount,
-      meets: totalSeats >= THRESHOLD_SEATS && countryCount >= THRESHOLD_COUNTRIES
+      meets: totalSeats >= thresholdSeats && countryCount >= thresholdCountries
     };
   }
 
   function computeSeatBarLayout(members, totalSeats){
-    var scale = Math.max(totalSeats, THRESHOLD_SEATS);
+    var scale = Math.max(totalSeats, thresholdSeats);
     var segments = [];
     var used = 0;
     members.forEach(function(m){
@@ -1991,7 +2042,7 @@ select:focus{
       used += w;
     });
     var remainderPct = Math.max(0, 100 - used);
-    var markerPct = Math.min(97, (THRESHOLD_SEATS / scale) * 100);
+    var markerPct = Math.min(97, (thresholdSeats / scale) * 100);
     return { segments: segments, remainderPct: remainderPct, markerPct: markerPct, scale: scale };
   }
 
@@ -2014,31 +2065,35 @@ select:focus{
       seatBar.appendChild(rem);
     }
     seatBarMarker.style.left = layout.markerPct + "%";
+    seatBarMarker.firstElementChild.textContent = thresholdSeats;
   }
 
   function renderAssembly(){
+    scheduleSave();
     var members = getMembers();
     var stats = computeStats(members);
 
     seatValue.textContent = stats.totalSeats;
     countryValue.textContent = stats.countryCount;
-    seatStat.classList.toggle("met", stats.totalSeats >= THRESHOLD_SEATS);
-    countryStat.classList.toggle("met", stats.countryCount >= THRESHOLD_COUNTRIES);
+    seatStat.classList.toggle("met", stats.totalSeats >= thresholdSeats);
+    countryStat.classList.toggle("met", stats.countryCount >= thresholdCountries);
+    seatTarget.textContent = "of " + thresholdSeats + " MEP" + (thresholdSeats === 1 ? "" : "s");
+    countryTarget.textContent = "of " + thresholdCountries + " countr" + (thresholdCountries === 1 ? "y" : "ies");
 
     statusBanner.classList.remove("met", "warn");
     if(members.length === 0){
       statusBanner.textContent = "Add parties from the roster to start assembling a group.";
     } else if(stats.meets){
       statusBanner.classList.add("met");
-      statusBanner.textContent = "\u2713 Meets the EP threshold \u2014 " + stats.totalSeats + " MEPs from " + stats.countryCount + " member states.";
+      statusBanner.textContent = "\u2713 Meets " + (isCustomThreshold() ? "your custom" : "the EP") + " threshold \u2014 " + stats.totalSeats + " MEPs from " + stats.countryCount + " member states.";
     } else {
       statusBanner.classList.add("warn");
-      var seatsNeeded = Math.max(0, THRESHOLD_SEATS - stats.totalSeats);
-      var countriesNeeded = Math.max(0, THRESHOLD_COUNTRIES - stats.countryCount);
+      var seatsNeeded = Math.max(0, thresholdSeats - stats.totalSeats);
+      var countriesNeeded = Math.max(0, thresholdCountries - stats.countryCount);
       var parts = [];
       if(seatsNeeded > 0) parts.push(seatsNeeded + " more MEP" + (seatsNeeded === 1 ? "" : "s"));
       if(countriesNeeded > 0) parts.push(countriesNeeded + " more countr" + (countriesNeeded === 1 ? "y" : "ies"));
-      statusBanner.textContent = "Needs " + parts.join(" and ") + " to qualify as an EP group.";
+      statusBanner.textContent = "Needs " + parts.join(" and ") + (isCustomThreshold() ? " to meet your custom threshold." : " to qualify as an EP group.");
     }
 
     if(members.length === 0) resetMemberView();
@@ -2170,6 +2225,7 @@ select:focus{
     var members = getMembers();
     renderMemberList(members);
     renderBuilderCharts(members);
+    scheduleSave();
   });
 
   memberFilterSelect.addEventListener("change", function(){
@@ -2319,6 +2375,7 @@ select:focus{
       pair[0].setAttribute("aria-pressed", on ? "true" : "false");
     });
     renderParliamentSvg();
+    scheduleSave();
   }
   parliamentDotsBtn.addEventListener("click", function(){ setParliamentStyle("dots"); });
   parliamentArcBtn.addEventListener("click", function(){ setParliamentStyle("arc"); });
@@ -2454,6 +2511,7 @@ select:focus{
   }
 
   function renderArchive(){
+    scheduleSave();
     archiveSection.hidden = savedGroups.length === 0;
     archiveGrid.innerHTML = "";
     savedGroups.forEach(function(g, index){
@@ -2469,9 +2527,11 @@ select:focus{
       st.textContent = g.stats.totalSeats + " MEPs \u00b7 " + g.stats.countryCount + " countries \u00b7 " + g.members.length + " parties";
       card.appendChild(st);
 
+      // judged against the current threshold, not the one in force when it was saved
+      var meets = computeStats(g.members).meets;
       var stamp = document.createElement("span");
-      stamp.className = "astamp " + (g.stats.meets ? "met" : "warn");
-      stamp.textContent = g.stats.meets ? "MEETS THRESHOLD" : "BELOW THRESHOLD";
+      stamp.className = "astamp " + (meets ? "met" : "warn");
+      stamp.textContent = meets ? "MEETS THRESHOLD" : "BELOW THRESHOLD";
       card.appendChild(stamp);
 
       var dots = document.createElement("div");
@@ -2600,6 +2660,7 @@ select:focus{
   // sortMode orders the hemicircle, seat bar and list in the image; search/filter are ignored
   function exportGroupImage(name, members, stats, sortMode){
     members = sortParties(members.slice(), sortMode);
+    stats = computeStats(members); // saved groups are judged against the current threshold
     var fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
     fontsReady.then(function(){
       return Promise.all(members.map(function(m){ return loadImage(m.logo); }));
@@ -2692,6 +2753,12 @@ select:focus{
         ctx.fillStyle = isDark ? "#FF6B6B" : "#800000";
         ctx.fillText("[! BELOW THRESHOLD]", width - 170, 52);
       }
+      // so a shared image can't pass off a custom threshold as the real rule
+      if(isCustomThreshold()){
+        ctx.font = "10px Tahoma, sans-serif";
+        ctx.fillStyle = textMain;
+        ctx.fillText("Custom: " + thresholdSeats + " MEPs, " + thresholdCountries + " states", width - 170, 70);
+      }
 
       ctx.fillStyle = inputBg;
       ctx.fillRect(10, chartY, width - 20, chartH);
@@ -2730,7 +2797,7 @@ select:focus{
       ctx.fillRect(markerX - 1, barY - 2, 2, barH + 4);
       ctx.font = "bold 9px Tahoma, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("23", markerX, barY - 4);
+      ctx.fillText(String(thresholdSeats), markerX, barY - 4);
       ctx.textAlign = "left";
 
       var listH = members.length * rowH + 6;
@@ -2819,10 +2886,178 @@ select:focus{
     alert("Couldn't generate the image, likely because a logo was loaded from a site that blocks cross-origin image use. Try re-uploading that party's logo manually instead of via URL.");
   }
 
+  /* ---------------- custom threshold ---------------- */
+  // returns a whole number from 1 to max, or null if the box doesn't hold one
+  function parseThreshold(raw, max){
+    var n = Number(raw);
+    return (Math.floor(n) === n && n >= 1 && n <= max) ? n : null;
+  }
+
+  function setThresholds(seats, countries){
+    thresholdSeats = parseThreshold(seats, 9999) || DEFAULT_THRESHOLD_SEATS;
+    thresholdCountries = parseThreshold(countries, COUNTRIES.length) || DEFAULT_THRESHOLD_COUNTRIES;
+  }
+
+  function bindThresholdInput(input, fallback, getCurrent, apply){
+    var max = Number(input.max);
+    function update(n){
+      apply(n);
+      renderAssembly();
+      renderArchive();
+    }
+    input.addEventListener("input", function(){
+      var n = parseThreshold(input.value, max);
+      if(n !== null) update(n);
+    });
+    // on leaving the box: empty goes back to the default, too big is capped,
+    // anything else invalid shows the last good number again
+    input.addEventListener("change", function(){
+      if(input.value === "") update(fallback);
+      else if(Number(input.value) > max) update(max);
+      input.value = getCurrent();
+    });
+  }
+  bindThresholdInput(thresholdSeatsInput, DEFAULT_THRESHOLD_SEATS,
+    function(){ return thresholdSeats; }, function(n){ thresholdSeats = n; });
+  bindThresholdInput(thresholdCountriesInput, DEFAULT_THRESHOLD_COUNTRIES,
+    function(){ return thresholdCountries; }, function(n){ thresholdCountries = n; });
+
+  /* ---------------- saving (in this browser only) ---------------- */
+  // IndexedDB rather than localStorage: logos can add up to more than localStorage holds.
+  // The name is specific because every page on the same domain shares this storage.
+  var DB_NAME = "epGroupBuilder", DB_STORE = "state", DB_KEY = "current";
+  var db = null;
+  var canSave = false;  // stays false until saved work is read, so it can't be overwritten by the empty page
+  var saveTimer = null;
+
+  function showSaveWarning(){
+    importSummary.textContent = "Your browser isn't letting this page save, so your work may be lost if you refresh or leave. Export groups you want to keep.";
+    importSummary.className = "import-summary warn";
+  }
+
+  function openDb(){
+    return new Promise(function(resolve, reject){
+      var req = window.indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function(){ req.result.createObjectStore(DB_STORE); };
+      req.onsuccess = function(){ resolve(req.result); };
+      req.onerror = function(){ reject(req.error); };
+    });
+  }
+
+  function readState(){
+    return new Promise(function(resolve, reject){
+      var req = db.transaction(DB_STORE, "readonly").objectStore(DB_STORE).get(DB_KEY);
+      req.onsuccess = function(){ resolve(req.result || {}); };
+      req.onerror = function(){ reject(req.error); };
+    });
+  }
+
+  function collectState(){
+    return {
+      parties: parties,
+      savedGroups: savedGroups,
+      memberIds: workspace.memberIds,
+      idCounter: idCounter,
+      colorIndex: colorIndex,
+      groupName: groupNameInput.value,
+      groupColour: groupColourInput.value,
+      thresholdSeats: thresholdSeats,
+      thresholdCountries: thresholdCountries,
+      theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
+      rosterSort: rosterSort,
+      rosterView: rosterView,
+      memberSort: memberSort,
+      parliamentStyle: parliamentStyle
+    };
+  }
+
+  // an empty object gives the defaults, which is what a first visit or a reset gets
+  function applyState(state){
+    parties = state.parties || [];
+    savedGroups = state.savedGroups || [];
+    workspace.memberIds = state.memberIds || [];
+    idCounter = state.idCounter || 1;
+    colorIndex = state.colorIndex || 0;
+
+    setThresholds(state.thresholdSeats, state.thresholdCountries);
+    thresholdSeatsInput.value = thresholdSeats;
+    thresholdCountriesInput.value = thresholdCountries;
+    setTheme(state.theme || "light");
+
+    rosterSort = state.rosterSort || "name";
+    rosterSortSelect.value = rosterSort;
+    rosterView = state.rosterView || "cards";
+    viewCardsBtn.classList.toggle("active", rosterView === "cards");
+    viewCondensedBtn.classList.toggle("active", rosterView === "condensed");
+    memberSort = state.memberSort || "added";
+    memberSortSelect.value = memberSort;
+
+    groupNameInput.value = state.groupName || "";
+    groupColourInput.value = state.groupColour || "";
+    groupColourDot.style.background = parseHexColor(state.groupColour) || "var(--panel-alt)";
+
+    setParliamentStyle(state.parliamentStyle || "dots");
+    renderRoster();
+    renderAssembly();
+    renderArchive();
+  }
+
+  function writeState(){
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if(!canSave) return;
+    try{
+      var tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).put(collectState(), DB_KEY);
+      tx.onabort = showSaveWarning;
+      if(tx.commit) tx.commit(); // don't wait: the user may refresh straight away
+    } catch(err){ showSaveWarning(); }
+  }
+
+  // writes as soon as the current action finishes, so one click that redraws several
+  // things is saved once. Don't add a longer delay: a quick refresh would lose changes.
+  function scheduleSave(){
+    if(!canSave) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(writeState, 0);
+  }
+
+  // write anything still waiting if the page is being hidden, closed or refreshed
+  function flushSave(){ if(saveTimer !== null) writeState(); }
+  window.addEventListener("pagehide", flushSave);
+  document.addEventListener("visibilitychange", function(){
+    if(document.visibilityState === "hidden") flushSave();
+  });
+
+  resetAllBtn.addEventListener("click", function(){
+    if(!confirm("Reset everything?\n\nThis permanently deletes the party roster, the group in the builder, ALL saved groups, your threshold and your settings, then reloads the page. It cannot be undone.")) return;
+    var wasSaving = canSave;
+    canSave = false;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if(!db){ window.location.reload(); return; }
+
+    var tx = db.transaction(DB_STORE, "readwrite");
+    tx.objectStore(DB_STORE).delete(DB_KEY);
+    tx.oncomplete = function(){ window.location.reload(); };
+    tx.onabort = function(){
+      canSave = wasSaving;
+      alert("Couldn't delete the saved data. You can remove it by clearing this site's data in your browser settings.");
+    };
+  });
+
   /* ---------------- init ---------------- */
   renderRoster();
   renderAssembly();
   renderArchive();
+
+  openDb()
+    .then(function(opened){ db = opened; return readState(); })
+    .then(function(state){
+      applyState(state);
+      canSave = true;
+    })
+    .catch(showSaveWarning);
 
 })();
 </script>
