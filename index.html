@@ -174,7 +174,6 @@ h1{
   .workbench{display:grid;grid-template-columns:1fr 380px;gap:28px;align-items:start;}
   @media (max-width:880px){
     .workbench{grid-template-columns:1fr;}
-    .assembly-panel{position:static !important;max-height:none !important;}
   }
   .panel{
     background:var(--panel);
@@ -200,8 +199,6 @@ h1{
     background:#000080;
 }
   .panel-head-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
-  /* scrolls on its own if taller than the window, so Save/Export stay reachable */
-  .assembly-panel{position:sticky;top:16px;max-height:calc(100vh - 32px);overflow-y:auto;}
 
   /* ---------- Windows 95 buttons & inputs ---------- */
 
@@ -2247,6 +2244,7 @@ select:focus{
         return { sourceId: m.id, name: m.name, acronym: m.acronym, country: m.country, seats: m.seats, logo: m.logo, color: m.color, epGroup: m.epGroup };
       }),
       stats: stats,
+      sort: memberSort, // members stay in added order; this is applied on export
       timestamp: Date.now()
     });
     workspace.memberIds = [];
@@ -2518,6 +2516,8 @@ select:focus{
           groupColourDot.style.background = g.color;
         }
         resetMemberView();
+        memberSort = g.sort;
+        memberSortSelect.value = g.sort;
         renderRoster();
         renderAssembly();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -2525,7 +2525,7 @@ select:focus{
 
       var expBtn = document.createElement("button");
       expBtn.className = "btn btn-outline btn-small"; expBtn.textContent = "Export";
-      expBtn.addEventListener("click", function(){ exportGroupImage(g.name, g.members, g.stats); });
+      expBtn.addEventListener("click", function(){ exportGroupImage(g.name, g.members, g.stats, g.sort); });
 
       var delBtn = document.createElement("button");
       delBtn.className = "btn btn-ghost btn-small"; delBtn.textContent = "Delete";
@@ -2552,10 +2552,12 @@ select:focus{
     if(members.length === 0) return;
     var stats = computeStats(members);
     var name = groupNameInput.value.trim() || "Untitled Group";
-    exportGroupImage(name, members, stats);
+    exportGroupImage(name, members, stats, memberSort);
   });
 
-  function exportGroupImage(name, members, stats){
+  // sortMode orders both the seat bar and the list in the image; search/filter are ignored
+  function exportGroupImage(name, members, stats, sortMode){
+    members = sortParties(members.slice(), sortMode);
     var fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
     fontsReady.then(function(){
       return Promise.all(members.map(function(m){ return loadImage(m.logo); }));
