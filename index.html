@@ -2049,12 +2049,20 @@ select:focus{
     exportGroupBtn.disabled = members.length === 0;
     saveGroupBtn.disabled = members.length === 0;
 
-    renderSeatBar(members, stats);
-    renderBuilderChart(members, stats);
+    renderBuilderCharts(members);
+  }
+
+  // hemicircle and seat bar follow the member list's sort, but not its search or filter
+  function renderBuilderCharts(members){
+    var ordered = sortParties(members.slice(), memberSort);
+    var stats = computeStats(ordered);
+    renderSeatBar(ordered, stats);
+    renderBuilderChart(ordered, stats);
   }
 
   /* ---------------- member list: search / sort / filter ---------------- */
-  // These only change what the list shows. Totals, charts, save and export use every member.
+  // Sort also orders the charts and the export. Search and filter only narrow the list:
+  // totals, charts, save and export always include every member.
   function resetMemberView(){
     memberSearch = "";
     memberFilter = "all";
@@ -2159,7 +2167,9 @@ select:focus{
 
   memberSortSelect.addEventListener("change", function(){
     memberSort = memberSortSelect.value;
-    renderMemberList(getMembers());
+    var members = getMembers();
+    renderMemberList(members);
+    renderBuilderCharts(members);
   });
 
   memberFilterSelect.addEventListener("change", function(){
@@ -2217,7 +2227,7 @@ select:focus{
     return svg.join("");
   }
 
-  // one wedge per member party, in the order added (same as the seat bar)
+  // one wedge per member party, in the order given (same as the seat bar)
   function renderBuilderChart(members, stats){
     var segments = members.map(function(m){ return { label: m.name, seats: m.seats, color: m.color }; });
     builderChart.innerHTML = buildHemicircleSvg(segments, {
@@ -2555,7 +2565,39 @@ select:focus{
     exportGroupImage(name, members, stats, memberSort);
   });
 
-  // sortMode orders both the seat bar and the list in the image; search/filter are ignored
+  // canvas version of the builder hemicircle, with the seat total in the middle
+  function drawHemicircle(ctx, members, totalSeats, cx, cy, R, colours){
+    var r = R * 0.375;
+    var running = 0;
+    ctx.save();
+    ctx.strokeStyle = colours.outline;
+    ctx.lineWidth = 0.5;
+    ctx.lineJoin = "round";
+    members.forEach(function(m){
+      // canvas angles run clockwise, so PI (left) to 2*PI (right) goes over the top
+      var from = Math.PI * (1 + running / totalSeats);
+      running += m.seats;
+      var to = Math.PI * (1 + running / totalSeats);
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, from, to, false);
+      ctx.arc(cx, cy, r, to, from, true);
+      ctx.closePath();
+      ctx.fillStyle = m.color;
+      ctx.fill();
+      ctx.stroke();
+    });
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = colours.text;
+    ctx.font = "bold 22px Tahoma, sans-serif";
+    ctx.fillText(totalSeats, cx, cy - 13);
+    ctx.fillStyle = colours.softText;
+    ctx.font = "9px Tahoma, sans-serif";
+    ctx.fillText("SEATS", cx, cy - 1);
+    ctx.restore();
+  }
+
+  // sortMode orders the hemicircle, seat bar and list in the image; search/filter are ignored
   function exportGroupImage(name, members, stats, sortMode){
     members = sortParties(members.slice(), sortMode);
     var fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
@@ -2564,7 +2606,11 @@ select:focus{
     }).then(function(images){
       var width = 640;
       var rowH = 34;
-      var headerH = 140;
+      // vertical layout: title and summary, hemicircle, seat bar, member list
+      var chartY = 92, chartR = 150, chartH = chartR + 16;
+      var barY = chartY + chartH + 16;
+      var listY = barY + 28;
+      var headerH = listY + 20;
       var footerH = 30;
       var height = headerH + members.length * rowH + footerH;
 
@@ -2647,7 +2693,22 @@ select:focus{
         ctx.fillText("[! BELOW THRESHOLD]", width - 170, 52);
       }
 
-      var barX = 10, barY = 92, barW = width - 20, barH = 18;
+      ctx.fillStyle = inputBg;
+      ctx.fillRect(10, chartY, width - 20, chartH);
+      ctx.fillStyle = borderDark;
+      ctx.fillRect(10, chartY, width - 20, 2);
+      ctx.fillRect(10, chartY, 2, chartH);
+      ctx.fillStyle = borderLight;
+      ctx.fillRect(10, chartY + chartH - 2, width - 20, 2);
+      ctx.fillRect(width - 12, chartY, 2, chartH);
+
+      drawHemicircle(ctx, members, stats.totalSeats, width / 2, chartY + chartR + 8, chartR, {
+        outline: isDark ? "#9A9A9A" : "#404040",
+        text: textMain,
+        softText: isDark ? "#D4D0C8" : "#404040"
+      });
+
+      var barX = 10, barW = width - 20, barH = 18;
       ctx.fillStyle = borderDark;
       ctx.fillRect(barX, barY, barW, barH);
       
@@ -2672,7 +2733,6 @@ select:focus{
       ctx.fillText("23", markerX, barY - 4);
       ctx.textAlign = "left";
 
-      var listY = 120;
       var listH = members.length * rowH + 6;
       ctx.fillStyle = inputBg;
       ctx.fillRect(10, listY, width - 20, listH);
